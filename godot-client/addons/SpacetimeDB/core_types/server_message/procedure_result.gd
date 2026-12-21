@@ -2,6 +2,7 @@ extends Resource
 class_name ProcedureResultMessage
 
 
+var return_bytes: PackedByteArray
 @export var result_ok: Variant
 @export var result_err: Variant
 @export var timestamp: int

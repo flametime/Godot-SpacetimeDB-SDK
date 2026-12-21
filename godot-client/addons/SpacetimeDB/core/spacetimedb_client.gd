@@ -379,13 +379,14 @@ func _handle_parsed_message(message_resource: Resource):
 			printerr("SpacetimeDBClient: Reducer timed out before the response message arrived")
 		return
 	elif message_resource is ProcedureResultMessage:
-		var request_id = message_resource.request_id
-		var procedure_call : SpacetimeDBProcedureCall = _pending_procedure_call.get(request_id)
-		_pending_procedure_call.erase(request_id)
-		if not procedure_call:
-			printerr("SpacetimeDBClient: Pending procedure call for request_id %s not found"% request_id)
-		procedure_call.on_response(message_resource)
-		procedure_call_response.emit(message_resource)
+		var message: ProcedureResultMessage = message_resource
+		var procedure_call: SpacetimeDBProcedureCall = _pending_procedure_call.get(message.request_id)
+		if procedure_call == null:
+			return
+		_pending_procedure_call.erase(message.request_id)
+		_deserializer.decode_procedure_result(message, procedure_call.return_type_bsatn)
+		procedure_call.on_response(message)
+		procedure_call_response.emit(message)
 	else:
 		print_log("SpacetimeDBClient: Received unhandled message resource type: " + message_resource.get_class())
 
