@@ -211,17 +211,18 @@ func _process(delta: float) -> void:
 			pass
 
 		WebSocketPeer.STATE_CLOSED:
+			if not is_active():
+				return
+			# Finish cleanup before callbacks can open the next socket.
 			last_close_code = _websocket.get_close_code()
-			var was_active := is_active()
-			# A disconnected handler can open the next socket immediately.
 			_is_connected = false
 			_connection_requested = false
 			get_tree().auto_accept_quit = true
-			set_process(false)
-			if not was_active:
-				return
+			set_process(false) # Stop polling
 			if last_close_code == -1:
 				connection_error.emit(last_close_code, "Abnormal closure")
+			else:
+				_print_log("Connection closed (%d): %s" % [last_close_code, _websocket.get_close_reason()])
 			if not _connection_requested:
 				disconnected.emit()
 

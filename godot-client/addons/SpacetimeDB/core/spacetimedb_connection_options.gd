@@ -25,6 +25,14 @@ var inbound_buffer_size: int = 1024 * 1024 * 2 # 2MB
 ## max websocket message buffer size
 var outbound_buffer_size: int = 1024 * 1024 * 2 # 2MB
 
+@export_group("Session Reconnection")
+## Seconds to wait when the server is still closing the previous socket.
+@export_range(0.05, 10.0, 0.05, "or_greater", "suffix:s")
+var session_busy_retry_delay: float = 0.25
+## Maximum retries for a busy session (close code 4000). Set to 0 to disable retries.
+@export_range(0, 100, 1, "or_greater")
+var session_busy_max_retries: int = 8
+
 func set_all_buffer_size(size: int):
 	inbound_buffer_size = size
 	outbound_buffer_size = size

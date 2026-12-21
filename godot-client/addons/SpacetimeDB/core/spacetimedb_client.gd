@@ -23,7 +23,7 @@ var _result_mutex: Mutex
 var _packet_mutex: Mutex
 var _thread_should_exit: bool = false
 
-var connection_options: SpacetimeDBConnectionOptions
+@export var connection_options: SpacetimeDBConnectionOptions
 
 
 # --- Components ---
@@ -35,11 +35,9 @@ var _rest_api: SpacetimeDBRestAPI # Optional, for token/REST calls
 
 # --- State ---
 const SESSION_BUSY := 4000
-const BUSY_RETRY_SECONDS := 0.25
-const MAX_BUSY_RETRIES := 8
 
 var _session_id: String
-var _busy_retries := 0
+var _busy_retries_left := 0
 var _connecting := false
 var _connection_id: PackedByteArray
 var _identity: PackedByteArray
@@ -77,10 +75,10 @@ func _ready():
 
 func _exit_tree():
 	_session_id = ""
-	_cancel_token_request()
 	_reset_socket()
 
 func _reset_socket() -> void:
+	_cancel_token_request()
 	_connecting = false
 	_connection_id = PackedByteArray()
 	# Don't deliver queued packets from this socket on its replacement.
@@ -139,9 +137,11 @@ func initialize_and_connect():
 
 	# 5. wait a frame to make sure everything is ready.
 	await get_tree().process_frame
-	print_log("SpacetimeDBClient: Initialization complete.")
 	_is_initialized = true
-	database_initialized.emit()
+	print_log("SpacetimeDBClient: Initialization complete.")
+	self.database_initialized.emit()
+
+	# A signal handler can cancel or restart the connection.
 	if _connecting and not _rest_api and not _connection.is_active():
 		_load_token_or_request()
 
@@ -182,44 +182,36 @@ func _cancel_token_request() -> void:
 		_rest_api.queue_free()
 		_rest_api = null
 
-func _on_token_request_failed(code: int, _body: String) -> void:
-	_cancel_token_request()
-	_on_connection_error(code, "Failed to acquire authentication token")
+func _generate_connection_id() -> String:
+	return Crypto.new().generate_random_bytes(16).hex_encode()
 
 func _on_token_received(received_token: String):
 	_cancel_token_request()
-	_token = received_token
+	print_log("SpacetimeDBClient: Token acquired.")
+	self._token = received_token
 	if save_token and connection_options.save_token:
 		_save_token(received_token)
-	_connection.set_token(_token)
+	_connection.set_token(self._token)
 	if _session_id.is_empty():
 		_identity = PackedByteArray()
-		_session_id = Crypto.new().generate_random_bytes(16).hex_encode()
-	_busy_retries = 0
+		_session_id = _generate_connection_id()
+	_busy_retries_left = connection_options.session_busy_max_retries
 	_open_socket()
 
-func _open_socket() -> void:
-	if use_threading and deserializer_worker == null:
-		_packet_mutex = Mutex.new()
-		_packet_semaphore = Semaphore.new()
-		_result_mutex = Mutex.new()
-		deserializer_worker = Thread.new()
-		deserializer_worker.start(_thread_loop)
-
-	var connection_id := Crypto.new().generate_random_bytes(16).hex_encode()
-	_connection.connect_to_database(
-		base_url, database_name, connection_id, connection_options.confirmed_reads, _session_id
-	)
+func _on_token_request_failed(error_code: int, response_body: String):
+	printerr("SpacetimeDBClient: Failed to acquire token. Cannot connect.")
+	_on_connection_error(error_code, "Failed to acquire authentication token")
 
 func _on_disconnected() -> void:
 	# An error handler may already be fetching a token for the next connection.
 	if _connection.last_close_code == -1 and _connecting:
 		return
 	# The server may still be retiring the previous socket for this session.
-	if _connection.last_close_code == SESSION_BUSY and _connecting and _busy_retries < MAX_BUSY_RETRIES:
-		_busy_retries += 1
+	if _connecting and _connection.last_close_code == SESSION_BUSY and _busy_retries_left > 0:
+		_busy_retries_left -= 1
 		var session := _session_id
-		await get_tree().create_timer(BUSY_RETRY_SECONDS, true, false, true).timeout
+		var delay := connection_options.session_busy_retry_delay
+		await get_tree().create_timer(delay, true, false, true).timeout
 		if _connecting and _session_id == session and is_inside_tree():
 			_open_socket()
 		return
@@ -467,12 +459,14 @@ func _handle_transaction_update(update_sets : TransactionUpdateMessage):
 func connect_db(host_url: String, database_name: String, options: SpacetimeDBConnectionOptions = null):
 	if _connecting or (_connection and _connection.is_active()):
 		return
-	if not options:
-		options = SpacetimeDBConnectionOptions.new()
-
 	host_url = host_url.trim_suffix("/")
 	database_name = database_name.to_lower()
 	var host_changed := _connection != null and host_url != base_url
+	if not options and not host_changed:
+		options = connection_options
+	if not options:
+		options = SpacetimeDBConnectionOptions.new()
+
 	var token_changed := not options.token.is_empty() and options.token != _token
 	if host_changed or database_name != self.database_name or token_changed:
 		_session_id = ""
@@ -499,6 +493,19 @@ func connect_db(host_url: String, database_name: String, options: SpacetimeDBCon
 	elif _is_initialized:
 		_load_token_or_request()
 
+func _open_socket() -> void:
+	if use_threading and deserializer_worker == null:
+		_packet_mutex = Mutex.new()
+		_packet_semaphore = Semaphore.new()
+		_result_mutex = Mutex.new()
+		deserializer_worker = Thread.new()
+		deserializer_worker.start(_thread_loop)
+
+	var connection_id := _generate_connection_id()
+	_connection.connect_to_database(
+		base_url, database_name, connection_id, connection_options.confirmed_reads, _session_id
+	)
+
 ## Resume the session after transport loss. The caller still restores subscriptions.
 ## Calling disconnect_db() first starts a new session instead.
 func reconnect_db(clear_db: bool = false):
@@ -515,7 +522,6 @@ func reconnect_db(clear_db: bool = false):
 func disconnect_db(clear_db: bool = false):
 	_reset_socket()
 	_session_id = ""
-	_cancel_token_request()
 	if not _connection:
 		return
 	if clear_db:
