@@ -336,19 +336,17 @@ func _get_primitive_reader_from_bsatn_type(spb:StreamPeerBuffer, bsatn_type_str:
 
 ## Populates the value property of a sumtype enum
 func _populate_enum_from_bytes(spb: StreamPeerBuffer, resource: Resource) -> void:
-	var enum_types: Array = resource["enum_options"]
-	var pos = spb.get_position()
-	var enum_variant: int = spb.get_u8()
-	resource.value = enum_variant
-	var bsatn_type = enum_types[enum_variant]
-	if bsatn_type.is_empty():
-		return
-	var data = _parse_generic_type(spb, bsatn_type)
+	var options: Array = resource["enum_options"]
+	var tag := read_u8(spb)
 	if has_error():
-		printerr("enum failed with error: %s" % get_last_error())
-		clear_error()
-	if data:
-		resource.data = data
+		return
+	if tag >= options.size():
+		_set_error("Invalid enum tag %d" % tag, spb.get_position() - 1)
+		return
+	resource.value = tag
+	var payload_type: StringName = options[tag]
+	if not payload_type.is_empty():
+		resource.data = _parse_generic_type(spb, payload_type)
 
 
 #endregion

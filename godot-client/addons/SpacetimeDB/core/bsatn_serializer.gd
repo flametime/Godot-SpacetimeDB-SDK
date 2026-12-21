@@ -239,41 +239,20 @@ func write_option(option_value: Option, bsatn_type: String, prop: StringName) ->
 
 
 func write_rust_enum(rust_enum: RustEnum) -> void:
-	write_u8(rust_enum.value)
-	var options = rust_enum["enum_options"]
-	var sub_class := String(options[rust_enum.value]).to_lower()
-	var data = rust_enum.data
-
-	if sub_class.begins_with("vec"):
-		if data is not Array:
-			_set_error(
-				"Rust enum variant expects Array but got %s"
-				% type_string(typeof(data))
-			)
-			return
-		var vec_type := sub_class.right(-4)
-		if vec_type.begins_with("opt"):
-			vec_type = vec_type.right(-4)
-		_write_value_from_bsatn_type(data, vec_type, &"")
+	var options: Array = rust_enum["enum_options"]
+	var tag := rust_enum.value
+	if tag < 0 or tag >= options.size():
+		_set_error("Invalid enum tag %d" % tag)
+		return
+	write_u8(tag)
+	var payload_type: String = options[tag]
+	if payload_type.is_empty():
 		return
 
-	if sub_class.begins_with("opt"):
-		if not data is Option:
-			_set_error(
-				"Rust enum variant expects Option but got %s"
-				% type_string(typeof(data))
-			)
-			return
-		var opt_type := sub_class.right(-4)
-		if opt_type.begins_with("vec"):
-			opt_type = opt_type.right(-4)
-		_write_value_from_bsatn_type(data, opt_type, &"")
-		return
-
-	if not sub_class.is_empty():
-		if not data:
-			data = _generate_default_type(sub_class)
-		_write_value_from_bsatn_type(data, sub_class, &"")
+	var payload: Variant = rust_enum.data
+	if payload == null:
+		payload = _generate_default_type(payload_type)
+	_write_value_from_bsatn_type(payload, payload_type, &"enum payload")
 
 
 func write_native_arraylike(v: Variant, bsatn_type: String, prop_name: StringName) -> void:
@@ -371,8 +350,13 @@ func _write_value_from_bsatn_type(
 		write_option(value, bsatn_type_str.trim_prefix("opt_"), context_name)
 		return not has_error()
 
-	if bsatn_type_str.begins_with("vec_") and typeof(value) == TYPE_ARRAY:
-		write_array(value, bsatn_type_str, context_name)
+	if bsatn_type_str.begins_with("vec_"):
+		if value is Array:
+			write_array(value, bsatn_type_str, context_name)
+		elif bsatn_type_str == "vec_U8" and value is PackedByteArray:
+			write_vec_u8(value)
+		else:
+			_set_error("Expected %s for '%s'" % [bsatn_type_str, context_name])
 		return not has_error()
 
 	match bsatn_type_str:
@@ -426,9 +410,6 @@ func _write_value_from_bsatn_type(
 			return not has_error()
 		"String":
 			write_string_with_u32_len(value)
-			return not has_error()
-		"vec_U8":
-			write_vec_u8(value)
 			return not has_error()
 
 	var value_type := typeof(value)
