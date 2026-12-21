@@ -32,15 +32,13 @@ const NATIVE_ARRAYLIKE := [
 var _last_error: String = ""
 var _deserialization_plan_cache: Dictionary = {}
 var _schema: SpacetimeDBSchema
-var _client: SpacetimeDBClient
 
 var debug_mode := false # Controls verbose debug printing
 
 # --- Initialization ---
-func _init(p_schema: SpacetimeDBSchema, p_client: SpacetimeDBClient, p_debug_mode: bool = false) -> void:
+func _init(p_schema: SpacetimeDBSchema, _p_client: SpacetimeDBClient, p_debug_mode: bool = false) -> void:
 	debug_mode = p_debug_mode
 	_schema = p_schema
-	_client = p_client
 
 
 #region --- Error Handling ---
@@ -502,38 +500,34 @@ func _read_procedure_result_message(spb: StreamPeerBuffer)-> ProcedureResultMess
 	#   request_id: u32 (last)
 	var resource := ProcedureResultMessage.new()
 	var tag := read_u8(spb); if has_error(): return null
-	var return_bytes : PackedByteArray = []
 	match tag:
-		0:  # Returned(Bytes) — length-prefixed return value bytes
-			var byte_count := read_u32_le(spb); if has_error(): return null
-			if byte_count > 0:
-				return_bytes = spb.get_partial_data(byte_count)[1]
-
-		1:  # InternalError(String)
-
-			resource.result_err = read_string_with_u32_len(spb); if has_error(): return null
-			prints("internal error procedure:",resource.result_err)
+		0: resource.return_bytes = read_vec_u8(spb)
+		1: resource.result_err = read_string_with_u32_len(spb)
 		_:
 			_set_error("Unknown ProcedureStatus tag: %d" % tag)
 			return null
 	resource.timestamp = read_timestamp(spb)
 	resource.total_host_execution_duration = read_timestamp(spb)
-	if has_error(): return null
-	resource.request_id = read_u32_le(spb); if has_error(): return null
-	if resource.result_err or return_bytes.size() == 0:
-		return resource
-	## parsing of the return data
-	var call: SpacetimeDBProcedureCall = _client._pending_procedure_call.get(resource.request_id)
-	var return_type = call.return_type_bsatn
-	var spb2 := StreamPeerBuffer.new()
-	spb2.data_array = return_bytes
-	## not sure about this. might have edge cases
-	if has_error(): return null
-	resource.result_ok = _parse_generic_type(spb2, return_type)
-	if has_error():
-		resource.result_err = _last_error
-		clear_error()
-	return resource
+	resource.request_id = read_u32_le(spb)
+	return null if has_error() else resource
+
+
+func decode_procedure_result(message: ProcedureResultMessage, return_type: StringName) -> void:
+	if message.return_bytes.is_empty():
+		return
+	# The packet worker may already be decoding the next message.
+	var reader := BSATNDeserializer.new(_schema, null)
+	var stream := StreamPeerBuffer.new()
+	stream.data_array = message.return_bytes
+	message.return_bytes = PackedByteArray()
+	var value: Variant = reader._parse_generic_type(stream, return_type)
+	if reader.has_error():
+		message.result_err = reader.get_last_error()
+	elif stream.get_available_bytes() != 0:
+		message.result_err = "Unexpected trailing bytes in procedure result"
+	else:
+		message.result_ok = value
+
 
 func _read_transaction_update_message(spb: StreamPeerBuffer) -> TransactionUpdateMessage:
 	var tx_update_resource: TransactionUpdateMessage = TransactionUpdateMessage.new()
@@ -712,7 +706,8 @@ func _parse_generic_type(spb:StreamPeerBuffer, bsatn_type:StringName)-> Variant:
 		_set_error("unknown bsatn_type: %s" % bsatn_type )
 
 	if not script:
-		_set_error("script: %s is empty or can't instantiate" % script)
+		_set_error("Cannot instantiate type '%s'" % bsatn_type)
+		return null
 	var result_resource := script.new()
 	if result_resource is RustEnum:
 		# error handling?
