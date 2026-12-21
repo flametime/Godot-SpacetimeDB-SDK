@@ -140,9 +140,9 @@ func initialize_and_connect():
 	# 5. wait a frame to make sure everything is ready.
 	await get_tree().process_frame
 	print_log("SpacetimeDBClient: Initialization complete.")
-	self.database_initialized.emit()
 	_is_initialized = true
-	if _connecting:
+	database_initialized.emit()
+	if _connecting and not _rest_api and not _connection.is_active():
 		_load_token_or_request()
 
 func _load_token_or_request():
@@ -189,10 +189,11 @@ func _on_token_request_failed(code: int, _body: String) -> void:
 func _on_token_received(received_token: String):
 	_cancel_token_request()
 	_token = received_token
-	if save_token:
+	if save_token and connection_options.save_token:
 		_save_token(received_token)
 	_connection.set_token(_token)
 	if _session_id.is_empty():
+		_identity = PackedByteArray()
 		_session_id = Crypto.new().generate_random_bytes(16).hex_encode()
 	_busy_retries = 0
 	_open_socket()
@@ -211,6 +212,9 @@ func _open_socket() -> void:
 	)
 
 func _on_disconnected() -> void:
+	# An error handler may already be fetching a token for the next connection.
+	if _connection.last_close_code == -1 and _connecting:
+		return
 	# The server may still be retiring the previous socket for this session.
 	if _connection.last_close_code == SESSION_BUSY and _connecting and _busy_retries < MAX_BUSY_RETRIES:
 		_busy_retries += 1
@@ -341,6 +345,10 @@ func _handle_parsed_message(message_resource: Resource):
 		var identity_token: IdentityTokenMessage = message_resource
 		print_log("SpacetimeDBClient: Received Identity Token Message.")
 		if not _connecting:
+			return
+		if not _identity.is_empty() and _identity != identity_token.identity:
+			disconnect_db()
+			connection_error.emit(ERR_INVALID_DATA, "Reconnect returned a different identity")
 			return
 		_identity = identity_token.identity
 		if not _token and identity_token.token:
