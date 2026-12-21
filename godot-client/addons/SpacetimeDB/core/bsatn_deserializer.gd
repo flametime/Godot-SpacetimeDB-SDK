@@ -520,9 +520,13 @@ func decode_procedure_result(message: ProcedureResultMessage, return_type: Strin
 	var stream := StreamPeerBuffer.new()
 	stream.data_array = message.return_bytes
 	message.return_bytes = PackedByteArray()
-	message.result_ok = reader._parse_generic_type(stream, return_type)
+	var value: Variant = reader._parse_generic_type(stream, return_type)
 	if reader.has_error():
 		message.result_err = reader.get_last_error()
+	elif stream.get_available_bytes() != 0:
+		message.result_err = "Unexpected trailing bytes in procedure result"
+	else:
+		message.result_ok = value
 
 
 func _read_transaction_update_message(spb: StreamPeerBuffer) -> TransactionUpdateMessage:
@@ -702,7 +706,8 @@ func _parse_generic_type(spb:StreamPeerBuffer, bsatn_type:StringName)-> Variant:
 		_set_error("unknown bsatn_type: %s" % bsatn_type )
 
 	if not script:
-		_set_error("script: %s is empty or can't instantiate" % script)
+		_set_error("Cannot instantiate type '%s'" % bsatn_type)
+		return null
 	var result_resource := script.new()
 	if result_resource is RustEnum:
 		# error handling?
