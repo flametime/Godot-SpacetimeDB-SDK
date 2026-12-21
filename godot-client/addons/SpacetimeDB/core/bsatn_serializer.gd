@@ -419,6 +419,10 @@ func _write_value_from_bsatn_type(
 			write_timestamp(value)
 			return not has_error()
 		"__uuid__":
+			# UUIDs occupy exactly 16 bytes with no length prefix.
+			if not value is String or value.length() != 32 or value[0] in ["+", "-"] or not value.is_valid_hex_number(false):
+				_set_error("Expected 32 hexadecimal UUID digits for '%s'" % context_name)
+				return false
 			write_hex_string(value)
 			return not has_error()
 		"Bool":
