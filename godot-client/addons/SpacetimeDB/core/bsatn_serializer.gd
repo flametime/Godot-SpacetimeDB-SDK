@@ -350,8 +350,13 @@ func _write_value_from_bsatn_type(
 		write_option(value, bsatn_type_str.trim_prefix("opt_"), context_name)
 		return not has_error()
 
-	if bsatn_type_str.begins_with("vec_") and typeof(value) == TYPE_ARRAY:
-		write_array(value, bsatn_type_str, context_name)
+	if bsatn_type_str.begins_with("vec_"):
+		if value is Array:
+			write_array(value, bsatn_type_str, context_name)
+		elif bsatn_type_str == "vec_U8" and value is PackedByteArray:
+			write_vec_u8(value)
+		else:
+			_set_error("Expected %s for '%s'" % [bsatn_type_str, context_name])
 		return not has_error()
 
 	match bsatn_type_str:
@@ -405,9 +410,6 @@ func _write_value_from_bsatn_type(
 			return not has_error()
 		"String":
 			write_string_with_u32_len(value)
-			return not has_error()
-		"vec_U8":
-			write_vec_u8(value)
 			return not has_error()
 
 	var value_type := typeof(value)
